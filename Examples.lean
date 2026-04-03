@@ -1,4 +1,6 @@
 import Examples.BR93
+import Examples.CKA.Defs
+import Examples.CKA.KEM
 import Examples.ElGamal.Basic
 import Examples.ElGamal.Common
 import Examples.ElGamal.Hash
