@@ -22,6 +22,7 @@ receiver roles in ping-pong fashion, deriving a fresh shared key each round.
 | Paper (Section 4.1)           | Lean                             | Status   |
 |-------------------------------|----------------------------------|----------|
 | CKA syntax (Def 12)          | `CKAScheme`                      | ✓        |
+| k ←$ K                        | `CKAScheme.keygen`               | ✓        |
 | CKA-Init-A(k)                | `CKAScheme.initA`                | ✓        |
 | CKA-Init-B(k)                | `CKAScheme.initB`                | ✓        |
 | CKA-S                         | `CKAScheme.send`                 | ✓        |
@@ -55,6 +56,8 @@ universe u v
 - `K` is the per-round key space (I in the paper). -/
 structure CKAScheme (m : Type → Type u) [Monad m]
     (InitKey St CT K : Type) where
+  /-- `k ←$ K`: sample an initialization key. -/
+  keygen : m InitKey
   /-- `CKA-Init-A(k)`: given initialization key `k`, produce initial state
   `γ^A`. -/
   initA : InitKey → m St
@@ -137,7 +140,7 @@ end Correct
 section Security
 
 variable {ι : Type} {spec : OracleSpec ι}
-  [SampleableType K] [Inhabited K] [SampleableType InitKey]
+  [SampleableType K] [Inhabited K]
 
 /-- Oracle interface for the CKA adversary.
 
@@ -155,69 +158,82 @@ abbrev CKA_Adversary
   OracleComp cka.CKA_oracleSpec Bool
 
 /-- Game state maintained by the CKA security experiment. Tracks the
-current states `γ^A`, `γ^B` and the most recent real key `I`. -/
+current states `γ^A`, `γ^B`, the epoch counter, and the most recent
+real key `I`. -/
 structure CKA_GameState (St K : Type) where
   /-- Current state `γ^A`. -/
   stateA : St
   /-- Current state `γ^B`. -/
   stateB : St
+  /-- Current epoch (0-indexed, incremented on each send). -/
+  epoch : ℕ
   /-- The real key `I` from the most recent `CKA-S`. -/
   lastKey : Option K
 
+/-- Honest oracle for non-challenge epochs: runs `CKA-S`, `CKA-R`,
+swaps roles, and returns `(T, I)` with the real key. -/
+def honestSendImpl
+    {cka : CKAScheme (OracleComp spec) InitKey St CT K}
+    : QueryImpl (Unit →ₒ CT × K)
+        (StateT (CKA_GameState St K) (OracleComp spec)) :=
+  fun () => do
+    let gs ← get
+    let (stA', ct, kReal) ← liftM (cka.send gs.stateA)
+    let (stB', _) ← liftM (cka.receive gs.stateB ct)
+    set ({ stateA := stB', stateB := stA',
+           epoch := gs.epoch + 1,
+           lastKey := some kReal } : CKA_GameState St K)
+    return (ct, kReal)
+
 /-- Real-or-random CKA security game (simplified variant of Figure 3).
-
-The game samples `k ←$ K`, initializes both parties via `CKA-Init-A(k)`
-and `CKA-Init-B(k)`, then samples a hidden bit `b ←$ {0,1}`. The
-adversary interacts with oracles:
-- **send** (`Unit →ₒ CT × K`): runs `CKA-S` on the current sender state,
-  delivers `T` via `CKA-R` to the receiver, swaps roles (ping-pong),
-  and returns `(T, I)` where `I` is either the real key (`b = true`) or
-  a freshly sampled random key (`b = false`).
-
-The role swap after each round models the alternating schedule required
-by Definition 12: the receiver becomes the next sender and vice versa.
-
-Simplifications relative to Figure 3:
-- Send and receive are coupled (no adversarial message delivery).
-- No epoch counter `t*`; every send returns a real-or-random key.
-- No corruption oracles, no bad-randomness sends, no `Δ_CKA`.
-
+The first epoch is eagerly sampled and challenged (real-or-random);
+subsequent epochs use `honestSendImpl` (always real keys).
 The adversary wins if it correctly guesses `b`. -/
 def CKA_Game
     {cka : CKAScheme (OracleComp spec) InitKey St CT K}
     (runtime : ProbCompRuntime (OracleComp spec))
     (adversary : cka.CKA_Adversary) : SPMF Bool :=
   runtime.evalDist do
-    let k ← runtime.liftProbComp ($ᵗ InitKey)
+    let k ← cka.keygen
     let stA ← cka.initA k
     let stB ← cka.initB k
     let b ← runtime.liftProbComp ($ᵗ Bool)
-    let initState : CKA_GameState St K := ⟨stA, stB, none⟩
-    -- send oracle: run CKA-S on stateA, deliver T via CKA-R on stateB,
-    -- then swap roles (ping-pong). Returns (T, I) where I is real
-    -- (b = true) or random (b = false).
+    -- Eagerly compute the first epoch
+    let (stA', ct₀, kReal₀) ← cka.send stA
+    let (stB', _) ← cka.receive stB ct₀
+    let kOut₀ ← if b then pure kReal₀
+      else runtime.liftProbComp ($ᵗ K)
+    -- Post-first-epoch state (swapped for ping-pong)
+    let postState : CKA_GameState St K :=
+      { stateA := stB', stateB := stA',
+        epoch := 1, lastKey := some kReal₀ }
+    -- Oracle: first query returns precomputed challenge,
+    -- subsequent queries use honest CKA operations.
     let sendImpl : QueryImpl (Unit →ₒ CT × K)
-        (StateT (CKA_GameState St K) (OracleComp spec)) :=
+        (StateT (Bool × CKA_GameState St K)
+          (OracleComp spec)) :=
       fun () => do
-        let gs ← get
-        let (stA', ct, kReal) ← liftM (cka.send gs.stateA)
-        let (stB', _) ← liftM (cka.receive gs.stateB ct)
-        -- Swap: receiver becomes next sender, sender becomes next
-        -- receiver. This models the alternating ping-pong schedule.
-        set ({ stateA := stB', stateB := stA',
-               lastKey := some kReal } : CKA_GameState St K)
-        let kOut ← if b then pure kReal
-          else liftM (runtime.liftProbComp ($ᵗ K))
-        return (ct, kOut)
-    -- base oracle forwarding + send
+        let (isFirst, gs) ← get
+        if isFirst then do
+          set (false, postState)
+          return (ct₀, kOut₀)
+        else do
+          let (result, gs') ← liftM
+            ((honestSendImpl (cka := cka) ()).run gs)
+          set (false, gs')
+          return result
     let baseImpl : QueryImpl spec
-        (StateT (CKA_GameState St K) (OracleComp spec)) :=
+        (StateT (Bool × CKA_GameState St K)
+          (OracleComp spec)) :=
       (HasQuery.toQueryImpl (spec := spec)
-        (m := OracleComp spec)).liftTarget
-          (StateT (CKA_GameState St K) (OracleComp spec))
+        (m := OracleComp spec)).liftTarget _
     let fullImpl : QueryImpl cka.CKA_oracleSpec
-        (StateT (CKA_GameState St K) (OracleComp spec)) :=
+        (StateT (Bool × CKA_GameState St K)
+          (OracleComp spec)) :=
       baseImpl + sendImpl
+    let initState : Bool × CKA_GameState St K :=
+      (true, { stateA := stA, stateB := stB,
+               epoch := 0, lastKey := none })
     let (b', _) ← (simulateQ fullImpl adversary).run initState
     return (b == b')
 
