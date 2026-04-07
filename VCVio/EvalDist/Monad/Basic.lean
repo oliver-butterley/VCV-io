@@ -127,6 +127,30 @@ lemma evalDist_bind [HasEvalSPMF m] (mx : m α) (my : α → m β) :
     evalDist (mx >>= my) = evalDist mx >>= fun x => evalDist (my x) :=
   MonadHom.toFun_bind' _ mx my
 
+/-! ### evalDist congruence and rewriting -/
+
+/-- Rewrite the continuation inside an `evalDist` bind. -/
+lemma evalDist_bind_congr [HasEvalSPMF m] [LawfulMonad m]
+    (mx : m α) {f g : α → m β}
+    (h : ∀ a, evalDist (f a) = evalDist (g a)) :
+    evalDist (mx >>= f) = evalDist (mx >>= g) := by
+  simp only [evalDist_bind]; congr 1; funext a; exact h a
+
+/-- Rewrite the head computation inside an `evalDist` bind. -/
+lemma evalDist_bind_head_congr [HasEvalSPMF m] [LawfulMonad m]
+    {mx my : m α} (f : α → m β)
+    (h : evalDist mx = evalDist my) :
+    evalDist (mx >>= f) = evalDist (my >>= f) := by
+  simp only [evalDist_bind, h]
+
+/-- Swap two independent monadic draws under `evalDist`. -/
+lemma evalDist_bind_bind_swap [HasEvalSPMF m] [LawfulMonad m]
+    (mx : m α) (my : m β) (f : α → β → m γ) :
+    evalDist (mx >>= fun a => my >>= fun b => f a b) =
+      evalDist (my >>= fun b => mx >>= fun a => f a b) := by
+  simp only [evalDist_bind]
+  exact SPMF.bind_bind_swap _ _ _
+
 lemma evalDist_bind_of_support_eq_empty [HasEvalSPMF m] (mx : m α) (my : α → m β)
     (h : support mx = ∅) : evalDist (mx >>= my) = failure := by
   simp [SPMF.ext_iff, ← probOutput_def, h]
@@ -221,6 +245,13 @@ lemma probOutput_bind_of_const [HasEvalSPMF m] (mx : m α)
 lemma probOutput_bind_const [HasEvalSPMF m] (mx : m α) (my : m β) (y : β) :
     Pr[= y | mx >>= fun _ => my] = (1 - Pr[⊥ | mx]) * Pr[= y | my] := by
   rw [probOutput_bind_of_const mx fun _ _ => rfl]
+
+/-- Dead-code elimination: binding a never-fail computation and
+discarding its result preserves the distribution. -/
+lemma evalDist_bind_const [HasEvalPMF m] [LawfulMonad m]
+    (mx : m α) (my : m β) :
+    evalDist (mx >>= fun _ => my) = evalDist my := by
+  apply evalDist_ext; intro y; simp [probOutput_bind_const]
 
 lemma probEvent_bind_of_const [HasEvalSPMF m] (mx : m α)
     {my : α → m β} {p : β → Prop} {r : ℝ≥0∞}

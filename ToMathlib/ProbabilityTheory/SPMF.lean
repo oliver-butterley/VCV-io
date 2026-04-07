@@ -198,6 +198,30 @@ lemma eq_liftM_iff_forall (p : SPMF α) (q : PMF α) :
   simp
   rfl
 
+/-- Dead-code elimination: binding a never-fail SPMF and discarding
+its result is the identity. -/
+lemma bind_const_of_toPMF_none_eq_zero (p : SPMF α) (q : SPMF β)
+    (hp : p.toPMF none = 0) :
+    (p >>= fun _ => q) = q := by
+  ext y
+  simp only [bind_apply_eq_tsum]
+  rw [ENNReal.tsum_mul_right]
+  have h1 : ∑' (x : α), p x = 1 := by
+    have := tsum_toPMF_some_add_toPMF_none p
+    rwa [hp, add_zero] at this
+  rw [h1, one_mul]
+
+/-- Swapping two independent SPMF draws (Fubini for SPMF). -/
+lemma bind_bind_swap (p : SPMF α) (q : SPMF β)
+    (f : α → β → SPMF γ) :
+    (p >>= fun a => q >>= fun b => f a b) =
+      (q >>= fun b => p >>= fun a => f a b) := by
+  ext z
+  simp only [bind_apply_eq_tsum]
+  simp_rw [← ENNReal.tsum_mul_left]
+  rw [ENNReal.tsum_comm]
+  congr 1; ext a; congr 1; ext b; ring
+
 section support
 
 /-- The set of outputs with non-zero probability mass. -/

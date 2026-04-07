@@ -10,9 +10,8 @@ import VCVio.OracleComp.SimSemantics.Append
 
 Formalization of the Continuous Key Agreement (CKA) primitive from:
 
-> Alwen, Coretti, Dodis. "The Double Ratchet: Security Notions, Proofs,
-> and Modularization for the Signal Protocol."
-> EUROCRYPT 2019. ePrint 2018/1037.
+> Alwen, Coretti, Dodis. "The Double Ratchet: Security Notions, Proofs, and Modularization for the
+> Signal Protocol." EUROCRYPT 2019. ePrint 2018/1037.
 
 CKA is a synchronous two-party protocol where parties alternate between sender and
 receiver roles in ping-pong fashion, deriving a fresh shared key each round.

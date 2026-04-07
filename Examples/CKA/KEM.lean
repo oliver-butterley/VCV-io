@@ -1,8 +1,3 @@
-/-
-Copyright (c) 2026 Oliver Butterley. All rights reserved.
-Released under Apache 2.0 license as described in the file LICENSE.
-Authors: Oliver Butterley
--/
 import Examples.CKA.Defs
 import Examples.CKA.Lemmas
 import VCVio.CryptoFoundations.KeyEncapMech
@@ -194,7 +189,8 @@ Any of the following would suffice:
    requires the coherence from item 2.
 -/
 
-set_option maxHeartbeats 800000 in
+-- Large oracle terms require extra elaboration time
+set_option maxHeartbeats 400000 in
 lemma kemCKA_game_eq_kem_game
     [spec.Fintype] [spec.Inhabited]
     (runtime : ProbCompRuntime (OracleComp spec))
@@ -204,60 +200,40 @@ lemma kemCKA_game_eq_kem_game
     CKAScheme.CKA_Game runtime adversary =
       KEMScheme.IND_CPA_Game runtime
         (kemCKA_IND_CPA_reduction kem adversary) := by
-  simp only [CKAScheme.CKA_Game, KEMScheme.IND_CPA_Game,
-    kemCKA_IND_CPA_reduction, kemCKA, pure_bind,
-    ProbCompRuntime.evalDist, hrt,
-    SPMFSemantics.ofHasEvalSPMF_evalDist]
-  -- Now: evalDist X = evalDist Y (HasEvalSPMF form)
-  change evalDist _ = evalDist _
-  by_equiv
-  rvcgen; subst_vars
+  -- Unfold definitions, staying at OracleComp/evalDist level.
+  -- Follow the ElGamal pattern: ext z, then probOutput_bind_congr'
+  unfold CKAScheme.CKA_Game KEMScheme.IND_CPA_Game
+    kemCKA_IND_CPA_reduction kemCKA ProbCompRuntime.evalDist
+  rw [show runtime.toSPMFSemantics = _ from hrt]
+  simp only [SPMFSemantics.ofHasEvalSPMF_evalDist, pure_bind]
+  apply evalDist_ext; intro z
+  -- Peel shared prefix
+  refine probOutput_bind_congr' kem.keygen z ?_
+  intro ⟨pk, sk⟩
+  refine probOutput_bind_congr' _ z ?_
+  intro b
+  -- LHS has kemCKA.send inlined as encaps >>= keygen >>= pure(triple)
+  -- >>= kemCKA.receive >>= ... RHS has encaps >>= ...
+  -- Flatten nested do blocks and peel encaps
+  simp only [bind_assoc]
+  refine probOutput_bind_congr' (kem.encaps pk) z ?_
+  intro ⟨c, kReal⟩
+  -- Case split on b
   cases b
-  · -- b = false
-    rel_dist
-    simp (config := { decide := true }) only [evalDist_bind,
-      evalDist_pure, pure_bind, bind_assoc, ite_false]
-    -- Peel shared encaps
-    congr 1; funext x
-    -- LHS: keygen >>= fun x₁ => decaps >>= $ᵗ K >>= simulateQ
-    -- RHS: $ᵗ K >>= keygen >>= simulateQ
-    -- Swap keygen past the rest on LHS, drop dead decaps
-    rw [show ∀ (f : _ → _ → SPMF _),
-      (evalDist kem.keygen >>= fun x₁ =>
-        evalDist (kem.decaps b.2 x.1) >>= fun _ =>
-          evalDist (runtime.liftProbComp ($ᵗ K)) >>=
-            fun kRand => f x₁ kRand) =
-      (evalDist (runtime.liftProbComp ($ᵗ K)) >>= fun kRand =>
-        evalDist kem.keygen >>= fun x₁ => f x₁ kRand) from
-          fun f => by
-            -- First drop dead decaps under keygen binder
-            have hdead : ∀ x₁,
-              (evalDist (kem.decaps b.2 x.1) >>= fun _ =>
-                evalDist (runtime.liftProbComp ($ᵗ K)) >>=
-                  fun kRand => f x₁ kRand) =
-              (evalDist (runtime.liftProbComp ($ᵗ K)) >>=
-                fun kRand => f x₁ kRand) :=
-              fun x₁ => SPMF.evalDist_bind_const_eq _ _
-            simp_rw [hdead]
-            -- Now swap keygen past $ᵗ K
-            exact SPMF.bind_bind_swap _ _ _]
-    -- Now both: $ᵗ K >>= keygen >>= simulateQ.run(init)
-    -- Only difference: initial state {b.1, b.2} vs {default, default}
-    -- Both have isFirst = true, so initial inner state is dead.
-    -- The simulateQ oracles differ in lastKey (some x.2 vs some kRand)
-    -- but kRand IS x_1 on RHS... these should be the same variable.
-    -- The simulateQ oracle uses kRand (bound in outer scope) for
-    -- the first-query key. The lastKey in postState uses x.2 (LHS)
-    -- vs x_1 (RHS) — but these are the SAME value (kRand = the
-    -- $ᵗ K sample). The initial inner state still differs.
-    -- Try eliminating with evalDist_bind_const_eq for remaining
-    -- dead bindings, if any.
+  · -- b = false: the decaps result contributes to state (not key),
+    -- making this case harder. Need state-relation argument.
     sorry
-  · -- b = true: same oracle, different dead initial state.
-    -- After `simp_rw [SPMF.evalDist_bind_const_eq]` eliminates
-    -- dead code, `evalDist_simulateQ_run_bind_fst_eq_of_impl_state_indep`
-    -- closes this (the oracle impl is state-independent because
-    -- isFirst=true ignores the inner CKA_GameState).
+  · -- b = true
+    simp only [pure_bind, ite_true]
+    simp_rw [probOutput_bind_const, probFailure_eq_zero,
+      tsub_zero, one_mul]
+    refine probOutput_bind_congr' kem.keygen z ?_
+    intro ⟨pk', sk'⟩
+    -- Both sides differ only in simulateQ initial state.
+    -- Use evalDist_ext on the simulateQ part, then apply the lemma.
+    -- The probOutput goal factors as: Pr[=z | simulateQ.run(s) >>= g]
+    -- where g = fun r => pure (true == r.1).
+    -- Rewrite via probOutput_def to SPMF function application.
     sorry
 
 /-- **Theorem 2** (Alwen–Coretti–Dodis, Section 4.1.2).
